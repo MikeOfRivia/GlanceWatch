@@ -1,0 +1,71 @@
+name: GlanceWatch baseline firmware
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, ci/baseline]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install Arduino CLI
+        uses: arduino/setup-arduino-cli@81d310742121c928ea9c8bbd407b4217b432ae02
+        with:
+          version: "1.5.1"
+      - name: Install pinned toolchain and libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+          index=https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          user_dir="$RUNNER_TEMP/arduino-user"
+          mkdir -p "$user_dir/libraries"
+          arduino-cli config init --overwrite
+          arduino-cli config set directories.user "$user_dir"
+          arduino-cli core update-index --additional-urls "$index"
+          arduino-cli core install esp32:esp32@3.3.11 --additional-urls "$index"
+          arduino-cli lib install lvgl@9.3.0
+          pin_library() {
+            local repo="$1" rev="$2" dest="$user_dir/libraries/$1"
+            git init -q "$dest"
+            git -C "$dest" remote add origin "https://github.com/chipguyhere/$repo.git"
+            git -C "$dest" fetch --depth=1 origin "$rev"
+            git -C "$dest" checkout --detach FETCH_HEAD
+            test "$(git -C "$dest" rev-parse HEAD)" = "$rev"
+          }
+          pin_library ESP32-S3-Touch-AMOLED-2.06_board 2f3fd0618479a94c661fefdda51b05d49a0ab3c5
+          pin_library ESP32-S3-Touch-AMOLED-2.06_power 5dea713235803ce9ac8405b62eabdab9c030d03b
+          pin_library ESP32-S3-Touch-AMOLED-2.06_rtc 74db098ccab46f465f429854105f2961ed1ce4a7
+          pin_library RealTimeClockSupport a895f99fbc0cb0754d463b1c7ef80ee833464bfb
+          # LVGL's default config lookup expects this beside its library directory.
+          cp examples/GlanceWatch/lv_conf.h "$user_dir/libraries/lv_conf.h"
+          arduino-cli version
+          arduino-cli core list
+          arduino-cli lib list
+      - name: Compile unchanged GlanceWatch sketch
+        shell: bash
+        run: |
+          set -euo pipefail
+          fqbn='esp32:esp32:esp32s3:PSRAM=opi,FlashSize=32M,PartitionScheme=app5M_fat24M_32MB,USBMode=hwcdc,CDCOnBoot=cdc'
+          out="$RUNNER_TEMP/glancewatch-firmware"
+          mkdir -p "$out"
+          arduino-cli compile --fqbn "$fqbn" --library "$GITHUB_WORKSPACE" --output-dir "$out" examples/GlanceWatch
+          test -s "$out/GlanceWatch.ino.bin"
+          printf '%s\n' "$GITHUB_SHA" > "$out/source-commit.txt"
+          printf '%s\n' "$fqbn" > "$out/board-settings.txt"
+          (cd "$out" && find . -maxdepth 1 -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+      - name: Upload firmware
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: glancewatch-baseline-${{ github.sha }}
+          path: ${{ runner.temp }}/glancewatch-firmware/
+          if-no-files-found: error
+          retention-days: 14
